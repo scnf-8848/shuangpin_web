@@ -314,6 +314,26 @@
             width: 100%;
         }
 
+        /* 高亮按键样式 */
+        .key.highlight {
+            background: linear-gradient(180deg,#fff7e6,#fff1cc);
+            border-color: #ffbf47;
+            box-shadow: 0 6px 18px rgba(255,191,71,0.25);
+        }
+
+        /* 高亮控制开关位置（位于键位图右上角） */
+        .highlight-toggle {
+            position: absolute;
+            right: 10px;
+            top: 8px;
+            font-size: 13px;
+            color: #444;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            user-select: none;
+        }
+
         .keyboard-layout.show {
             max-height: 250px;
             opacity: 1;
@@ -627,6 +647,7 @@
 
              <div class="keyboard-layout" id="keyboardLayout">
                  <div class="keyboard-title">小鹤双拼键位图</div>
+                 <label class="highlight-toggle"><input type="checkbox" id="highlightToggle"> 高亮按键</label>
                  <div class="keyboard-container">
                      <div class="keyboard-row">
                          <div class="key"><div class="letter">Q</div><div class="mapping">iu</div></div>
@@ -1290,6 +1311,20 @@
             }
         };
 
+        // 固定的章节 -> 按键 映射（手动维护，不从数据推导）
+        const CHAPTER_KEY_MAP = {
+            0: ['V','I','U'], // Zh、Ch、Sh -> V/I/U
+            1: ['M','K','J'], // ian、ing、an -> M/K/J
+            2: ['S','C','H'], // ong、ao、ang -> S/C/H
+            3: ['G','D','V'], // eng、ai、ui -> G/D/V
+            4: ['F','O','B'], // en、uo、in -> F/O/B
+            5: ['N','Z','L'], // iao、ou、iang -> N/Z/L
+            6: ['R','Q','P'], // uan、iu、ie -> R/Q/P
+            7: ['W','X','R'], // ei、ia、üan -> W/X/R (üan 与 uan 共用 R)
+            8: ['Y','T','L'], // un/ün、ue/üe、uang -> Y/T/L
+            9: ['X','K','S']  // ua、uai、iong -> X/K/S
+        };
+
         /**
          * 小鹤双拼练习应用类
          * 负责管理双拼练习的全部功能，包括章节选择、词汇显示、输入验证和统计
@@ -1340,8 +1375,36 @@
                     keyboardLayout: document.getElementById('keyboardLayout'),
                     backToChapters: document.getElementById('backToChapters'),
                     answerToggle: document.getElementById('answerToggle'),
-                    keyboardToggle: document.getElementById('keyboardToggle')
+                    keyboardToggle: document.getElementById('keyboardToggle'),
+                    highlightToggle: document.getElementById('highlightToggle')
                 };
+
+                // 建立按键字母 -> DOM 元素 的映射，及按键对应的拼音 token 集合，便于高亮控制
+                this.elements.keyMap = {};
+                this.elements.keyTokenMap = {}; // letter -> Set(tokens)
+                const keyEls = document.querySelectorAll('.keyboard-container .key');
+                keyEls.forEach(k => {
+                    const letterEl = k.querySelector('.letter');
+                    const mapEl = k.querySelector('.mapping');
+                    if (letterEl) {
+                        const letter = letterEl.textContent.trim().toUpperCase();
+                        this.elements.keyMap[letter] = k;
+
+                        // 解析 mapping 文本，拆分 '/' 或 '、' 或 ',' 并标准化（小写，ü->v）
+                        const tokens = new Set();
+                        if (mapEl) {
+                            const raw = mapEl.textContent || '';
+                            // 先按 '/' 分割，再按 非字母数字分隔
+                            raw.split('/').forEach(part => {
+                                part.split(/[、,\s]+/).forEach(t => {
+                                    const s = t.trim().toLowerCase().replace('ü', 'v');
+                                    if (s) tokens.add(s);
+                                });
+                            });
+                        }
+                        this.elements.keyTokenMap[letter] = tokens;
+                    }
+                });
             }
         
             /**
@@ -1398,6 +1461,10 @@
                 this.elements.backToChapters.addEventListener('click', () => this.backToChapters());
                 this.elements.answerToggle.addEventListener('click', () => this.toggleAnswer());
                 this.elements.keyboardToggle.addEventListener('click', () => this.toggleKeyboard());
+                // 高亮复选框事件
+                if (this.elements.highlightToggle) {
+                    this.elements.highlightToggle.addEventListener('change', () => this.updateHighlights());
+                }
         
                 // 输入框事件
                 this.elements.realtimeInput.addEventListener('input', (e) => this.handleInput(e.target.value));
@@ -1496,6 +1563,8 @@
                 
                 // 更新开始练习按钮状态
                 this.updateStartButtonState();
+                // 更新高亮（如果已启用）
+                this.updateHighlights();
             }
             
             /**
@@ -1538,6 +1607,8 @@
                 this.showPracticeArea();
                 this.displayCurrentWord();
                 this.updateStats();
+                // 启动练习时也更新高亮，确保多选章节时生效
+                this.updateHighlights();
                 
                 // 确保输入框获得焦点
                 setTimeout(() => this.elements.realtimeInput.focus(), 100);
@@ -1757,6 +1828,11 @@
                 if (this.showKeyboard) {
                     this.toggleKeyboard();
                 }
+                // 清除高亮
+                if (this.elements && this.elements.highlightToggle) {
+                    // 保持复选框状态，但清空按键高亮
+                    this.updateHighlights();
+                }
             }
         
             /**
@@ -1807,6 +1883,8 @@
                     keyboard.classList.add('show');
                     keyboard.style.maxHeight = '500px';
                     keyboard.style.opacity = '1';
+                    // 打开键盘时同步高亮（如果已启用）
+                    this.updateHighlights();
                 } else {
                     btn.classList.remove('active');
                     btn.textContent = '显示键盘';
@@ -1841,6 +1919,37 @@
                 } else {
                     accuracyEl.textContent = `${accuracy}%`;
                 }
+            }
+
+            /**
+             * 根据所选章节和复选框状态高亮对应按键
+             */
+            updateHighlights() {
+                // 如果复选框不存在或未勾选，则移除所有高亮
+                const toggle = this.elements?.highlightToggle;
+                const keyMap = this.elements?.keyMap || {};
+                const keyTokenMap = this.elements?.keyTokenMap || {};
+                if (!toggle || !toggle.checked) {
+                    Object.values(keyMap).forEach(k => k.classList.remove('highlight'));
+                    return;
+                }
+
+                // 使用固定表 CHAPTER_KEY_MAP：收集所有选中章节对应的按键字母集合
+                const lettersToHighlight = new Set();
+                if (this.selectedChapters && this.selectedChapters.length > 0) {
+                    this.selectedChapters.forEach(ch => {
+                        const arr = CHAPTER_KEY_MAP[ch];
+                        if (Array.isArray(arr)) {
+                            arr.forEach(l => lettersToHighlight.add((l || '').toUpperCase()));
+                        }
+                    });
+                }
+
+                // 应用高亮：表中的字母高亮，否则移除
+                Object.entries(keyMap).forEach(([letter, el]) => {
+                    if (lettersToHighlight.has(letter)) el.classList.add('highlight');
+                    else el.classList.remove('highlight');
+                });
             }
         
             /**
